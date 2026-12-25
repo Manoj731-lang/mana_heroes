@@ -307,11 +307,8 @@ class PlayerSerializer(serializers.ModelSerializer):
     def validate_phone(self, value):
         if not value:
             raise serializers.ValidationError("Phone number is required.")
-        if not re.fullmatch(r"\+?[0-9][0-9\s\-]{5,18}[0-9]", value):
-            raise serializers.ValidationError("Enter a valid phone number (7–15 digits).")
-        digits = re.sub(r"\D", "", value)
-        if not (7 <= len(digits) <= 15):
-            raise serializers.ValidationError("Phone number must contain between 7 and 15 digits.")
+        if not re.fullmatch(r"[0-9]{10}", value):
+            raise serializers.ValidationError("Phone number must be exactly 10 digits (0-9 only).")
         return value
 
     def validate(self, attrs):

@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.decorators import api_view, action, permission_classes
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from .models import Tournament, Team, Player, Match, Ball, EmailOTP
@@ -31,8 +31,14 @@ from .serializers import (
 User = get_user_model()
 
 
+def _is_main_admin(user):
+    return bool(user and user.is_authenticated and (user.is_superuser or user.is_staff))
+
+
 def assert_can_manage_tournament(request, tournament):
     if not tournament:
+        return
+    if _is_main_admin(request.user):
         return
     if tournament.owner_id is None:
         if not settings.DEBUG:
@@ -42,11 +48,28 @@ def assert_can_manage_tournament(request, tournament):
         raise PermissionDenied("Only the organizer who created this tournament can modify it.")
 
 
+def _user_role(user):
+    if user.is_superuser:
+        return "SUPERUSER"
+    if user.is_staff:
+        return "MAIN_ADMIN"
+    if user.tournaments.exists():
+        return "ORGANIZER"
+    if user.email and Player.objects.filter(email__iexact=user.email).exists():
+        return "PLAYER"
+    return "MAIN_USER"
+
+
 def _user_payload(user):
-    player = Player.objects.filter(email__iexact=user.email).first()
+    player = Player.objects.filter(email__iexact=user.email).first() if user.email else None
     return {
         "id": user.id,
+        "username": user.username,
         "email": user.email,
+        "is_superuser": user.is_superuser,
+        "is_staff": user.is_staff,
+        "is_main_admin": _is_main_admin(user),
+        "role": _user_role(user),
         "owned_tournament_ids": list(user.tournaments.values_list("id", flat=True)),
         "player_email": player.email if player else None,
         "player_name": player.name if player else None,
@@ -215,23 +238,25 @@ def register_player(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def login_organizer(request):
-    email = (request.data.get("email") or "").strip().lower()
+    identifier = (request.data.get("email") or request.data.get("username") or "").strip()
     password = request.data.get("password") or ""
-    if not email or not password:
-        return Response({"detail": "Email and password are required."}, status=status.HTTP_400_BAD_REQUEST)
+    if not identifier or not password:
+        return Response({"detail": "Email/username and password are required."}, status=status.HTTP_400_BAD_REQUEST)
 
-    user = authenticate(username=email, password=password)
+    user = authenticate(username=identifier, password=password)
     if not user:
-        user_obj = User.objects.filter(email__iexact=email).first()
+        user_obj = (
+            User.objects.filter(Q(email__iexact=identifier) | Q(username__iexact=identifier)).first()
+        )
         if user_obj:
             user = authenticate(username=user_obj.username, password=password)
     if not user:
-        if not User.objects.filter(email__iexact=email).exists() and Player.objects.filter(email__iexact=email).exists():
+        if not User.objects.filter(email__iexact=identifier).exists() and Player.objects.filter(email__iexact=identifier).exists():
             return Response(
                 {"detail": "This player email is not registered yet. Use Player Register with OTP to create your password."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
-        return Response({"detail": "Invalid email or password."}, status=status.HTTP_401_UNAUTHORIZED)
+        return Response({"detail": "Invalid credentials."}, status=status.HTTP_401_UNAUTHORIZED)
 
     token, _ = Token.objects.get_or_create(user=user)
     return Response({"token": token.key, "user": _user_payload(user)})
@@ -282,6 +307,205 @@ def health_check(request):
     return Response({"status": "ok", "timestamp": timezone.now().isoformat()})
 
 
+def _serialize_admin_user(u, player_emails):
+    role = "SUPERUSER" if u.is_superuser else "MAIN_ADMIN" if u.is_staff else None
+    if role is None:
+        if u.tournaments.exists():
+            role = "ORGANIZER"
+        elif u.email and u.email.lower() in player_emails:
+            role = "PLAYER"
+        else:
+            role = "MAIN_USER"
+    return {
+        "id": u.id,
+        "username": u.username,
+        "email": u.email,
+        "is_superuser": u.is_superuser,
+        "is_staff": u.is_staff,
+        "is_main_admin": bool(u.is_superuser or u.is_staff),
+        "role": role,
+        "is_active": u.is_active,
+        "player_email": u.email if u.email and u.email.lower() in player_emails else None,
+        "tournaments": [{"id": t.id, "name": t.name} for t in u.tournaments.all()],
+        "date_joined": u.date_joined.isoformat(),
+    }
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def superuser_users(request):
+    if not _is_main_admin(request.user):
+        raise PermissionDenied("Main Admin or Superuser access required.")
+
+    if request.method == "GET":
+        users = User.objects.prefetch_related("tournaments").order_by("-date_joined")
+        player_emails = {e.lower() for e in Player.objects.values_list("email", flat=True)}
+        return Response([_serialize_admin_user(u, player_emails) for u in users])
+
+    email = (request.data.get("email") or "").strip().lower()
+    password = request.data.get("password") or ""
+    role_type = (request.data.get("role_type") or "MAIN_USER").strip().upper()
+    tournament_name = (request.data.get("tournament_name") or "").strip()
+    venue = (request.data.get("venue") or "").strip()
+
+    if role_type == "SUPERUSER" and not request.user.is_superuser:
+        raise PermissionDenied("Only a Superuser can create another Superuser account.")
+    if role_type == "MAIN_ADMIN" and not request.user.is_superuser:
+        raise PermissionDenied("Only a Superuser can create a Main Admin account.")
+
+    try:
+        validate_email(email)
+    except DjangoValidationError:
+        return Response({"email": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(password) < 6:
+        return Response({"password": "Password must be at least 6 characters."}, status=status.HTTP_400_BAD_REQUEST)
+    if User.objects.filter(Q(email__iexact=email) | Q(username__iexact=email)).exists():
+        return Response({"email": "A user with this email already exists."}, status=status.HTTP_400_BAD_REQUEST)
+    if role_type == "PLAYER" and not Player.objects.filter(email__iexact=email).exists():
+        return Response(
+            {"email": "No player record found with this email. Add the player to a team first."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    if tournament_name and Tournament.objects.filter(name__iexact=tournament_name).exists():
+        return Response(
+            {"tournament_name": f'Tournament "{tournament_name}" already exists.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    is_su = role_type == "SUPERUSER"
+    is_staff = role_type in ("SUPERUSER", "MAIN_ADMIN")
+
+    with transaction.atomic():
+        user = User.objects.create_user(
+            username=email,
+            email=email,
+            password=password,
+            is_superuser=is_su,
+            is_staff=is_staff,
+        )
+        tournament = None
+        if tournament_name:
+            tournament = Tournament.objects.create(owner=user, name=tournament_name, location=venue)
+
+    return Response(
+        {
+            "user": _user_payload(user),
+            "tournament": TournamentSerializer(tournament).data if tournament else None,
+        },
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["GET", "PATCH", "DELETE"])
+@permission_classes([IsAuthenticated])
+def superuser_user_detail(request, user_id):
+    if not _is_main_admin(request.user):
+        raise PermissionDenied("Main Admin or Superuser access required.")
+
+    target = User.objects.filter(pk=user_id).first()
+    if not target:
+        return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
+
+    player_emails = {e.lower() for e in Player.objects.values_list("email", flat=True)}
+    if request.method == "GET":
+        return Response(_serialize_admin_user(target, player_emails))
+
+    # Main Admin cannot modify or delete Superuser or other Main Admin accounts
+    if not request.user.is_superuser and (target.is_superuser or (target.is_staff and target.id != request.user.id)):
+        raise PermissionDenied("Only a Superuser can modify or delete Superuser/Main Admin accounts.")
+
+    if request.method == "DELETE":
+        if target.id == request.user.id:
+            return Response(
+                {"detail": "You cannot delete the currently logged-in account."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    # PATCH
+    if "email" in request.data:
+        new_email = (request.data.get("email") or "").strip().lower()
+        try:
+            validate_email(new_email)
+        except DjangoValidationError:
+            return Response({"email": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
+        if User.objects.exclude(pk=target.id).filter(Q(email__iexact=new_email) | Q(username__iexact=new_email)).exists():
+            return Response({"email": "Another user already uses this email."}, status=status.HTTP_400_BAD_REQUEST)
+        target.email = new_email
+        if "@" in target.username:
+            target.username = new_email
+
+    if "is_superuser" in request.data:
+        if not request.user.is_superuser:
+            raise PermissionDenied("Only a Superuser can change Superuser permissions.")
+        next_su = bool(request.data.get("is_superuser"))
+        if target.id == request.user.id and not next_su:
+            return Response(
+                {"detail": "You cannot remove superuser access from your own account."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target.is_superuser = next_su
+        if next_su:
+            target.is_staff = True
+
+    if "is_staff" in request.data:
+        if not request.user.is_superuser:
+            raise PermissionDenied("Only a Superuser can change Main Admin permissions.")
+        next_staff = bool(request.data.get("is_staff"))
+        if target.id == request.user.id and not next_staff:
+            return Response(
+                {"detail": "You cannot remove staff/admin access from your own account."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if target.is_superuser and not next_staff:
+            return Response(
+                {"detail": "Remove Superuser access before removing Main Admin access."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target.is_staff = next_staff
+
+    if "is_active" in request.data:
+        next_active = bool(request.data.get("is_active"))
+        if target.id == request.user.id and not next_active:
+            return Response(
+                {"detail": "You cannot deactivate your own account."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        target.is_active = next_active
+
+    new_password = request.data.get("password") or ""
+    if new_password:
+        if len(new_password) < 6:
+            return Response({"password": "Password must be at least 6 characters."}, status=status.HTTP_400_BAD_REQUEST)
+        target.set_password(new_password)
+
+    target.save()
+    return Response(_serialize_admin_user(target, player_emails))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def superuser_overview(request):
+    if not _is_main_admin(request.user):
+        raise PermissionDenied("Main Admin or Superuser access required.")
+    return Response(
+        {
+            "users": User.objects.count(),
+            "superusers": User.objects.filter(is_superuser=True).count(),
+            "main_admins": User.objects.filter(is_staff=True, is_superuser=False).count(),
+            "tournaments": Tournament.objects.count(),
+            "teams": Team.objects.count(),
+            "players": Player.objects.count(),
+            "matches": Match.objects.count(),
+            "live_matches": Match.objects.filter(status="LIVE").count(),
+            "upcoming_matches": Match.objects.filter(status="UPCOMING").count(),
+            "completed_matches": Match.objects.filter(status="DONE").count(),
+            "balls": Ball.objects.count(),
+        }
+    )
+
+
 send_otp.cls.throttle_scope = "otp"
 register_organizer.cls.throttle_scope = "auth"
 register_player.cls.throttle_scope = "auth"
@@ -293,12 +517,27 @@ class TournamentViewSet(viewsets.ModelViewSet):
     queryset = Tournament.objects.select_related("owner").order_by("-created")
     serializer_class = TournamentSerializer
 
+    def _resolve_superuser_owner(self, fallback=None):
+        if not _is_main_admin(self.request.user):
+            return fallback
+        if "owner" not in self.request.data:
+            return fallback
+        raw = self.request.data.get("owner")
+        if raw in (None, ""):
+            return None
+        owner = User.objects.filter(pk=raw).first()
+        if not owner:
+            raise DRFValidationError({"owner": "Selected owner account does not exist."})
+        return owner
+
     def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
+        owner = self._resolve_superuser_owner(fallback=self.request.user)
+        serializer.save(owner=owner)
 
     def perform_update(self, serializer):
         assert_can_manage_tournament(self.request, serializer.instance)
-        serializer.save()
+        owner = self._resolve_superuser_owner(fallback=serializer.instance.owner)
+        serializer.save(owner=owner)
 
     def perform_destroy(self, instance):
         assert_can_manage_tournament(self.request, instance)

@@ -27,6 +27,9 @@ class AppErrorBoundary extends Component {
   }
 }
 
+const sanitizePhone = (value) => (value || "").replace(/[^0-9]/g, "").slice(0, 10);
+const isValidPhone = (value) => /^[0-9]{10}$/.test(value || "");
+
 const formatTime = (iso) => {
   if (!iso) return "";
   try {
@@ -60,8 +63,17 @@ const getTeamIssues = (t) => {
   return missing;
 };
 
+const isMainAdminUser = (user) => Boolean(user && (user.is_superuser || user.is_staff || user.is_main_admin));
+
 const canManageTournament = (user, tournament) =>
-  Boolean(user && tournament && (tournament.owner === null || tournament.owner === undefined || tournament.owner === user.id));
+  Boolean(
+    user &&
+      tournament &&
+      (isMainAdminUser(user) ||
+        tournament.owner === null ||
+        tournament.owner === undefined ||
+        tournament.owner === user.id)
+  );
 
 export default function App() {
   return (
@@ -73,7 +85,12 @@ export default function App() {
 
 function ManaHeroesApp() {
   const [user, setUser] = useState(null);
-  const [authMode, setAuthMode] = useState(null); // null | "login" | "register" | "forgot"
+  const [authMode, setAuthMode] = useState(() =>
+    typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/login"
+      ? "login"
+      : null
+  ); // null | "login" | "player_register" | "register" | "forgot"
+  const [superuserOpen, setSuperuserOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [selectedTournament, setSelectedTournament] = useState(null);
   const [tab, setTab] = useState("matches");
@@ -120,6 +137,7 @@ function ManaHeroesApp() {
     setMatchId(null);
     setProfileEmail(null);
     setAuthMode(null);
+    setSuperuserOpen(false);
     setMenuOpen(false);
     setTab("matches");
     setTournamentLiveCount(0);
@@ -131,6 +149,7 @@ function ManaHeroesApp() {
     setMatchId(null);
     setProfileEmail(null);
     setAuthMode(null);
+    setSuperuserOpen(false);
     setMenuOpen(false);
     setTournamentLiveCount(tournament.live_count || 0);
   };
@@ -138,6 +157,7 @@ function ManaHeroesApp() {
   const logout = () => {
     setAuthToken("");
     setUser(null);
+    setSuperuserOpen(false);
     setMenuOpen(false);
   };
 
@@ -147,7 +167,10 @@ function ManaHeroesApp() {
     setAuthMode(null);
     if (tournament) {
       openTournament(tournament);
-    } else if (openProfile && nextUser?.player_email) {
+    } else if (
+      (openProfile || (nextUser?.player_email && !(nextUser?.owned_tournament_ids?.length > 0))) &&
+      nextUser?.player_email
+    ) {
       setProfileEmail(nextUser.player_email);
     }
     pollLiveCount();
@@ -179,7 +202,7 @@ function ManaHeroesApp() {
         </div>
         <nav className={`main-nav wrap${menuOpen ? " open" : ""}`}>
           <button
-            className={!selectedTournament && !profileEmail && !authMode ? "on" : ""}
+            className={!selectedTournament && !profileEmail && !authMode && !superuserOpen ? "on" : ""}
             onClick={goTournaments}
           >
             Dashboard
@@ -190,11 +213,27 @@ function ManaHeroesApp() {
               </span>
             )}
           </button>
+          {isMainAdminUser(user) && (
+            <button
+              type="button"
+              className={superuserOpen ? "on" : ""}
+              onClick={() => {
+                setSuperuserOpen(true);
+                setSelectedTournament(null);
+                setMatchId(null);
+                setProfileEmail(null);
+                setAuthMode(null);
+                setMenuOpen(false);
+              }}
+            >
+              {user.is_superuser ? "Superuser Admin" : "Main Admin"}
+            </button>
+          )}
           {selectedTournament && ["matches", "teams", "leaderboard"].map((t) => (
             <button
               key={t}
-              className={tab === t && !matchId && !profileEmail && !authMode ? "on" : ""}
-              onClick={() => { setTab(t); setMatchId(null); setProfileEmail(null); setAuthMode(null); setMenuOpen(false); pollLiveCount(); }}
+              className={tab === t && !matchId && !profileEmail && !authMode && !superuserOpen ? "on" : ""}
+              onClick={() => { setTab(t); setMatchId(null); setProfileEmail(null); setAuthMode(null); setSuperuserOpen(false); setMenuOpen(false); pollLiveCount(); }}
             >
               {t[0].toUpperCase() + t.slice(1)}
               {t === "matches" && tournamentLiveCount > 0 && (
@@ -207,27 +246,31 @@ function ManaHeroesApp() {
           ))}
           {user ? (
             <span className="auth-chip">
+              {user.is_superuser ? (
+                <span className="badge c">SUPERUSER</span>
+              ) : isMainAdminUser(user) ? (
+                <span className="badge vc">MAIN ADMIN</span>
+              ) : null}
               {user.player_email && (
                 <button
                   type="button"
                   className={profileEmail === user.player_email ? "mini on" : "mini primary"}
-                  onClick={() => { setAuthMode(null); setProfileEmail(user.player_email); setMenuOpen(false); }}
+                  onClick={() => { setAuthMode(null); setSuperuserOpen(false); setProfileEmail(user.player_email); setMenuOpen(false); }}
                 >
                   My Profile
                 </button>
               )}
-              <small>{user.email}</small>
+              <small>{user.email || user.username}</small>
               <button type="button" className="mini" onClick={logout}>Logout</button>
             </span>
           ) : (
-            <>
-              <button type="button" className={authMode === "player_login" || authMode === "player_register" ? "on" : ""} onClick={() => { setAuthMode("player_login"); setMenuOpen(false); }}>
-                Player Login
-              </button>
-              <button type="button" className={authMode === "login" || authMode === "register" ? "on" : ""} onClick={() => { setAuthMode("login"); setMenuOpen(false); }}>
-                Organizer Login
-              </button>
-            </>
+            <button
+              type="button"
+              className={authMode ? "on" : ""}
+              onClick={() => { setAuthMode("login"); setMenuOpen(false); }}
+            >
+              Login
+            </button>
           )}
         </nav>
       </header>
@@ -237,6 +280,20 @@ function ManaHeroesApp() {
             initialMode={authMode}
             onClose={() => setAuthMode(null)}
             onSuccess={handleAuthSuccess}
+          />
+        ) : superuserOpen && isMainAdminUser(user) ? (
+          <SuperuserPanel
+            currentUser={user}
+            onBack={() => setSuperuserOpen(false)}
+            onOpenTournament={openTournament}
+            onOpenMatch={(m) => {
+              const tObj = { id: m.tournament, name: m.tournament_name, owner: user.id };
+              setSelectedTournament(tObj);
+              setSuperuserOpen(false);
+              setMatchId(m.id);
+            }}
+            onViewPlayer={setProfileEmail}
+            onChanged={pollLiveCount}
           />
         ) : profileEmail ? (
           <PlayerProfile
@@ -293,7 +350,7 @@ function ManaHeroesApp() {
 }
 
 function AuthPanel({ initialMode = "login", onClose, onSuccess }) {
-  const [mode, setMode] = useState(initialMode); // "login" | "player_login" | "player_register" | "register" | "forgot"
+  const [mode, setMode] = useState(initialMode); // "login" | "player_register" | "register" | "forgot"
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -345,7 +402,7 @@ function AuthPanel({ initialMode = "login", onClose, onSuccess }) {
     }
   };
 
-  const handleLogin = async (e, openProfile = false) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
     setErr("");
     setMsg("");
@@ -355,12 +412,7 @@ function AuthPanel({ initialMode = "login", onClose, onSuccess }) {
         email: email.trim().toLowerCase(),
         password,
       });
-      if (openProfile && !res.user?.player_email) {
-        setErr("Logged in, but no player profile is linked to this email yet.");
-        onSuccess(res);
-        return;
-      }
-      onSuccess({ ...res, openProfile });
+      onSuccess(res);
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -435,14 +487,11 @@ function AuthPanel({ initialMode = "login", onClose, onSuccess }) {
       <button type="button" className="link" onClick={onClose}>← Back to Dashboard</button>
       <div className="panel auth-panel">
         <div className="tabs auth-tabs">
-          <button type="button" className={mode === "player_login" ? "on" : ""} onClick={() => switchMode("player_login")}>
-            Player Login
+          <button type="button" className={mode === "login" ? "on" : ""} onClick={() => switchMode("login")}>
+            Login
           </button>
           <button type="button" className={mode === "player_register" ? "on" : ""} onClick={() => switchMode("player_register")}>
             Player Register
-          </button>
-          <button type="button" className={mode === "login" ? "on" : ""} onClick={() => switchMode("login")}>
-            Organizer Login
           </button>
           <button type="button" className={mode === "register" ? "on" : ""} onClick={() => switchMode("register")}>
             Conduct Tournament
@@ -460,17 +509,15 @@ function AuthPanel({ initialMode = "login", onClose, onSuccess }) {
           </p>
         )}
 
-        {(mode === "login" || mode === "player_login") && (
-          <form className="player-form" onSubmit={(e) => handleLogin(e, mode === "player_login")}>
-            <h3>{mode === "player_login" ? "Player Login (View My Profile)" : "Organizer Login"}</h3>
-            {mode === "player_login" && (
-              <p className="hint-inline">
-                Use the email your team organizer added you with. First time? Click <b>Player Register</b> to verify via OTP and set your password.
-              </p>
-            )}
+        {mode === "login" && (
+          <form className="player-form" onSubmit={handleLogin}>
+            <h3>Login (Player, Organizer &amp; Superuser)</h3>
+            <p className="hint-inline">
+              Sign in with your email (or superuser username) and password. First-time players can register with OTP using the email their team added.
+            </p>
             <input
-              type="email"
-              placeholder="Email address"
+              type="text"
+              placeholder="Email or username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -483,14 +530,10 @@ function AuthPanel({ initialMode = "login", onClose, onSuccess }) {
               required
             />
             <div className="player-actions">
-              <button type="submit" className="primary" disabled={busy}>
-                {mode === "player_login" ? "Login & View Profile" : "Login"}
+              <button type="submit" className="primary" disabled={busy}>Login</button>
+              <button type="button" className="mini" onClick={() => switchMode("player_register")}>
+                Player Register (OTP)
               </button>
-              {mode === "player_login" && (
-                <button type="button" className="mini" onClick={() => switchMode("player_register")}>
-                  Not registered? Register with OTP
-                </button>
-              )}
               <button type="button" className="link" onClick={() => switchMode("forgot")}>
                 Forgot password?
               </button>
@@ -626,6 +669,684 @@ function AuthPanel({ initialMode = "login", onClose, onSuccess }) {
           </form>
         )}
       </div>
+    </section>
+  );
+}
+
+function SuperuserPanel({ currentUser, onBack, onOpenTournament, onOpenMatch, onViewPlayer, onChanged }) {
+  const [section, setSection] = useState("overview");
+  const [overview, setOverview] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [tournaments, setTournaments] = useState([]);
+  const [teams, setTeams] = useState([]);
+  const [players, setPlayers] = useState([]);
+  const [matches, setMatches] = useState([]);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+
+  // Users CRUD state
+  const [roleType, setRoleType] = useState("MAIN_USER");
+  const [uEmail, setUEmail] = useState("");
+  const [uPassword, setUPassword] = useState("");
+  const [uTourName, setUTourName] = useState("");
+  const [uVenue, setUVenue] = useState("");
+  const [editUser, setEditUser] = useState(null);
+
+  // Tournaments CRUD state
+  const [tForm, setTForm] = useState({ name: "", location: "", owner: "" });
+  const [editTour, setEditTour] = useState(null);
+
+  // Teams CRUD state
+  const [teamForm, setTeamForm] = useState({ tournament: "", name: "", city: "" });
+  const [editTeam, setEditTeam] = useState(null);
+
+  // Players CRUD state
+  const [pForm, setPForm] = useState({ team: "", name: "", email: "", phone: "", role: "BAT", leadership: "" });
+  const [editPlayer, setEditPlayer] = useState(null);
+
+  // Matches CRUD state
+  const [mForm, setMForm] = useState({ tournament: "", team_a: "", team_b: "", overs: 20, venue: "", status: "UPCOMING" });
+  const [editMatch, setEditMatch] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [ov, uList, tList, tmList, pList, mList] = await Promise.all([
+        api.get("/superuser/overview/"),
+        api.get("/superuser/users/"),
+        api.get("/tournaments/"),
+        api.get("/teams/"),
+        api.get("/players/"),
+        api.get("/matches/"),
+      ]);
+      setOverview(ov);
+      setUsers(uList);
+      setTournaments(tList);
+      setTeams(tmList);
+      setPlayers(pList);
+      setMatches(mList);
+      setErr("");
+    } catch (e) {
+      setErr(e.message);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const runAction = async (fn, successMsg) => {
+    setErr("");
+    setMsg("");
+    try {
+      await fn();
+      if (successMsg) setMsg(successMsg);
+      await load();
+      onChanged?.();
+    } catch (e) {
+      setErr(e.message);
+    }
+  };
+
+  // --- Users handlers ---
+  const createUser = (e) => {
+    e.preventDefault();
+    runAction(async () => {
+      await api.post("/superuser/users/", {
+        email: uEmail.trim().toLowerCase(),
+        password: uPassword,
+        role_type: roleType,
+        tournament_name: roleType === "ORGANIZER" ? uTourName.trim() : "",
+        venue: roleType === "ORGANIZER" ? uVenue.trim() : "",
+      });
+      setUEmail(""); setUPassword(""); setUTourName(""); setUVenue("");
+    }, "User registered successfully.");
+  };
+
+  const saveUser = (e) => {
+    e.preventDefault();
+    const payload = {
+      email: editUser.email.trim().toLowerCase(),
+      is_active: editUser.is_active,
+    };
+    if (currentUser.is_superuser) {
+      payload.is_superuser = editUser.is_superuser;
+      payload.is_staff = editUser.is_staff || editUser.is_superuser;
+    }
+    if (editUser.password) payload.password = editUser.password;
+    runAction(async () => {
+      await api.patch(`/superuser/users/${editUser.id}/`, payload);
+      setEditUser(null);
+    }, "User updated.");
+  };
+
+  const deleteUser = (u) => {
+    if (!window.confirm(`Delete user "${u.email || u.username}"? Their owned tournaments will also be deleted.`)) return;
+    runAction(() => api.del(`/superuser/users/${u.id}/`), "User deleted.");
+  };
+
+  // --- Tournaments handlers ---
+  const createTournament = (e) => {
+    e.preventDefault();
+    runAction(async () => {
+      const payload = { name: tForm.name.trim(), location: tForm.location.trim() };
+      if (tForm.owner) payload.owner = Number(tForm.owner);
+      await api.post("/tournaments/", payload);
+      setTForm({ name: "", location: "", owner: "" });
+    }, "Tournament created.");
+  };
+
+  const saveTournament = (e) => {
+    e.preventDefault();
+    runAction(async () => {
+      await api.patch(`/tournaments/${editTour.id}/`, {
+        name: editTour.name.trim(),
+        location: (editTour.location || "").trim(),
+        owner: editTour.owner === "" ? null : Number(editTour.owner),
+      });
+      setEditTour(null);
+    }, "Tournament updated.");
+  };
+
+  const deleteTournament = (t) => {
+    if (!window.confirm(`Delete tournament "${t.name}" and all its teams, players, and matches?`)) return;
+    runAction(() => api.del(`/tournaments/${t.id}/`), "Tournament deleted.");
+  };
+
+  // --- Teams handlers ---
+  const createTeam = (e) => {
+    e.preventDefault();
+    if (!teamForm.tournament) { setErr("Select a tournament for the team."); return; }
+    runAction(async () => {
+      await api.post("/teams/", {
+        tournament: Number(teamForm.tournament),
+        name: teamForm.name.trim(),
+        city: teamForm.city.trim(),
+      });
+      setTeamForm({ tournament: teamForm.tournament, name: "", city: "" });
+    }, "Team created.");
+  };
+
+  const saveTeam = (e) => {
+    e.preventDefault();
+    runAction(async () => {
+      await api.patch(`/teams/${editTeam.id}/`, {
+        tournament: Number(editTeam.tournament),
+        name: editTeam.name.trim(),
+        city: (editTeam.city || "").trim(),
+      });
+      setEditTeam(null);
+    }, "Team updated.");
+  };
+
+  const deleteTeam = (tm) => {
+    if (!window.confirm(`Delete team "${tm.name}" and all its players?`)) return;
+    runAction(() => api.del(`/teams/${tm.id}/`), "Team deleted.");
+  };
+
+  // --- Players handlers ---
+  const createPlayer = (e) => {
+    e.preventDefault();
+    if (!pForm.team) { setErr("Select a team for the player."); return; }
+    runAction(async () => {
+      await api.post("/players/", {
+        team: Number(pForm.team),
+        name: pForm.name.trim(),
+        email: pForm.email.trim().toLowerCase(),
+        phone: pForm.phone.trim(),
+        role: pForm.role,
+        leadership: pForm.leadership,
+      });
+      setPForm({ ...pForm, name: "", email: "", phone: "", role: "BAT", leadership: "" });
+    }, "Player created.");
+  };
+
+  const savePlayer = (e) => {
+    e.preventDefault();
+    runAction(async () => {
+      await api.patch(`/players/${encodeURIComponent(editPlayer.email)}/`, {
+        team: Number(editPlayer.team),
+        name: editPlayer.name.trim(),
+        phone: editPlayer.phone.trim(),
+        role: editPlayer.role,
+        leadership: editPlayer.leadership || "",
+      });
+      setEditPlayer(null);
+    }, "Player updated.");
+  };
+
+  const deletePlayer = (p) => {
+    if (!window.confirm(`Delete player "${p.name}" (${p.email})?`)) return;
+    runAction(() => api.del(`/players/${encodeURIComponent(p.email)}/`), "Player deleted.");
+  };
+
+  // --- Matches handlers ---
+  const createMatch = (e) => {
+    e.preventDefault();
+    if (!mForm.tournament || !mForm.team_a || !mForm.team_b) {
+      setErr("Select a tournament and two teams.");
+      return;
+    }
+    runAction(async () => {
+      await api.post("/matches/", {
+        tournament: Number(mForm.tournament),
+        team_a: Number(mForm.team_a),
+        team_b: Number(mForm.team_b),
+        overs: Number(mForm.overs) || 20,
+        venue: mForm.venue.trim(),
+        status: mForm.status,
+      });
+      setMForm({ ...mForm, team_a: "", team_b: "", venue: "" });
+    }, "Match created.");
+  };
+
+  const saveMatch = (e) => {
+    e.preventDefault();
+    runAction(async () => {
+      await api.patch(`/matches/${editMatch.id}/`, {
+        overs: Number(editMatch.overs) || 20,
+        innings_1_overs: editMatch.innings_1_overs === "" ? null : Number(editMatch.innings_1_overs),
+        innings_2_overs: editMatch.innings_2_overs === "" ? null : Number(editMatch.innings_2_overs),
+        venue: (editMatch.venue || "").trim(),
+        status: editMatch.status,
+      });
+      setEditMatch(null);
+    }, "Match updated.");
+  };
+
+  const deleteMatch = (m) => {
+    if (!window.confirm(`Delete match "${m.team_a_name} vs ${m.team_b_name}"?`)) return;
+    runAction(() => api.del(`/matches/${m.id}/`), "Match deleted.");
+  };
+
+  const teamNameById = Object.fromEntries(teams.map((tm) => [tm.id, `${tm.name} (${tm.tournament_name})`]));
+  const matchTeams = mForm.tournament ? teams.filter((tm) => String(tm.tournament) === String(mForm.tournament)) : [];
+
+  return (
+    <section>
+      <div className="scorer-topbar">
+        <button type="button" className="link" onClick={onBack}>← Back to Dashboard</button>
+        <div className="item-actions">
+          <button type="button" className="mini" onClick={load}>Refresh</button>
+          {currentUser.is_superuser && (
+            <a className="mini" href="http://127.0.0.1:8000/admin/" target="_blank" rel="noreferrer">
+              Django Admin
+            </a>
+          )}
+        </div>
+      </div>
+
+      <h2 className="page-title">
+        {currentUser.is_superuser ? "Superuser Admin Dashboard (System Owner)" : "Main Admin Dashboard (Operations CRUD)"}
+      </h2>
+
+      <div className="tabs wrap" style={{ marginBottom: 12 }}>
+        {[
+          ["overview", "Overview"],
+          ["users", `Users (${users.length})`],
+          ["tournaments", `Tournaments (${tournaments.length})`],
+          ["teams", `Teams (${teams.length})`],
+          ["players", `Players (${players.length})`],
+          ["matches", `Matches (${matches.length})`],
+        ].map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={section === key ? "mini on" : "mini"}
+            onClick={() => { setSection(key); setErr(""); setMsg(""); }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {err && <p className="error">{err}</p>}
+      {msg && <p className="notice">{msg}</p>}
+
+      {section === "overview" && overview && (
+        <div className="panel">
+          <h3>Platform Summary</h3>
+          <div className="stat-grid">
+            <div className="stat-cell"><strong>{overview.users}</strong><span>Users</span></div>
+            <div className="stat-cell"><strong>{overview.superusers}</strong><span>Superusers</span></div>
+            <div className="stat-cell"><strong>{overview.main_admins ?? 0}</strong><span>Main Admins</span></div>
+            <div className="stat-cell"><strong>{overview.tournaments}</strong><span>Tournaments</span></div>
+            <div className="stat-cell"><strong>{overview.teams}</strong><span>Teams</span></div>
+            <div className="stat-cell"><strong>{overview.players}</strong><span>Players</span></div>
+            <div className="stat-cell"><strong>{overview.matches}</strong><span>Matches</span></div>
+            <div className="stat-cell"><strong>{overview.live_matches}</strong><span>Live</span></div>
+            <div className="stat-cell"><strong>{overview.upcoming_matches}</strong><span>Upcoming</span></div>
+            <div className="stat-cell"><strong>{overview.completed_matches}</strong><span>Completed</span></div>
+            <div className="stat-cell"><strong>{overview.balls}</strong><span>Balls</span></div>
+          </div>
+        </div>
+      )}
+
+      {section === "users" && (
+        <>
+          <form className="panel player-form" onSubmit={createUser}>
+            <h3>Create User</h3>
+            <div className="player-selects">
+              <select value={roleType} onChange={(e) => setRoleType(e.target.value)}>
+                <option value="MAIN_USER">Main User</option>
+                <option value="ORGANIZER">Organizer + Tournament Dashboard</option>
+                <option value="PLAYER">Player (Existing Team Email)</option>
+                {currentUser.is_superuser && (
+                  <>
+                    <option value="MAIN_ADMIN">Main Admin (Staff CRUD)</option>
+                    <option value="SUPERUSER">Superuser (System Owner)</option>
+                  </>
+                )}
+              </select>
+            </div>
+            <div className="row wrap">
+              <input type="email" placeholder="Email" value={uEmail} onChange={(e) => setUEmail(e.target.value)} required />
+              <input type="password" placeholder="Password (min 6)" value={uPassword} onChange={(e) => setUPassword(e.target.value)} minLength={6} required />
+            </div>
+            {roleType === "ORGANIZER" && (
+              <div className="row wrap">
+                <input placeholder="Tournament name" value={uTourName} onChange={(e) => setUTourName(e.target.value)} required />
+                <input placeholder="Venue" value={uVenue} onChange={(e) => setUVenue(e.target.value)} required />
+              </div>
+            )}
+            <div className="player-actions"><button type="submit" className="primary">+ Create User</button></div>
+          </form>
+
+          <div className="panel table-scroll">
+            <h3>All Users ({users.length})</h3>
+            <table>
+              <thead><tr><th>Account</th><th>Role</th><th>Active</th><th>Dashboards</th><th>Actions</th></tr></thead>
+              <tbody>
+                {users.map((u) => editUser?.id === u.id ? (
+                  <tr key={u.id}>
+                    <td colSpan={5}>
+                      <form className="player-form inline-edit" onSubmit={saveUser}>
+                        <div className="row wrap">
+                          <input type="email" value={editUser.email} onChange={(e) => setEditUser({ ...editUser, email: e.target.value })} placeholder="Email" />
+                          <input type="password" value={editUser.password} onChange={(e) => setEditUser({ ...editUser, password: e.target.value })} placeholder="New password (optional)" />
+                        </div>
+                        <div className="row wrap">
+                          {currentUser.is_superuser && (
+                            <>
+                              <label className="check-row">
+                                <input type="checkbox" checked={editUser.is_staff} onChange={(e) => setEditUser({ ...editUser, is_staff: e.target.checked })} disabled={u.id === currentUser.id || editUser.is_superuser} />
+                                <span>Main Admin</span>
+                              </label>
+                              <label className="check-row">
+                                <input type="checkbox" checked={editUser.is_superuser} onChange={(e) => setEditUser({ ...editUser, is_superuser: e.target.checked, is_staff: e.target.checked ? true : editUser.is_staff })} disabled={u.id === currentUser.id} />
+                                <span>Superuser</span>
+                              </label>
+                            </>
+                          )}
+                          <label className="check-row">
+                            <input type="checkbox" checked={editUser.is_active} onChange={(e) => setEditUser({ ...editUser, is_active: e.target.checked })} disabled={u.id === currentUser.id} />
+                            <span>Active</span>
+                          </label>
+                        </div>
+                        <div className="player-actions">
+                          <button type="submit" className="mini primary">Save</button>
+                          <button type="button" className="mini" onClick={() => setEditUser(null)}>Cancel</button>
+                        </div>
+                      </form>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={u.id}>
+                    <td><b>{u.email || u.username}</b>{u.email && u.username !== u.email && <div className="tiny-muted">{u.username}</div>}</td>
+                    <td>
+                      {u.is_superuser ? "Superuser" : u.is_staff ? "Main Admin" : u.tournaments.length > 0 ? "Organizer" : u.player_email ? "Player" : "Main User"}
+                    </td>
+                    <td>{u.is_active ? "Yes" : "No"}</td>
+                    <td>{u.tournaments.length > 0 ? u.tournaments.map((t) => t.name).join(", ") : "—"}</td>
+                    <td>
+                      <div className="item-actions">
+                        {(currentUser.is_superuser || (!u.is_superuser && (!u.is_staff || u.id === currentUser.id))) && (
+                          <button type="button" className="mini" onClick={() => setEditUser({ id: u.id, email: u.email || "", is_superuser: u.is_superuser, is_staff: u.is_staff, is_active: u.is_active, password: "" })}>Edit</button>
+                        )}
+                        {u.id !== currentUser.id && (currentUser.is_superuser || (!u.is_superuser && !u.is_staff)) && (
+                          <button type="button" className="mini danger" onClick={() => deleteUser(u)}>Delete</button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {section === "tournaments" && (
+        <>
+          <form className="panel row wrap" onSubmit={createTournament}>
+            <input placeholder="Tournament name" value={tForm.name} onChange={(e) => setTForm({ ...tForm, name: e.target.value })} required />
+            <input placeholder="Location / venue" value={tForm.location} onChange={(e) => setTForm({ ...tForm, location: e.target.value })} />
+            <select value={tForm.owner} onChange={(e) => setTForm({ ...tForm, owner: e.target.value })}>
+              <option value="">Owner (me)</option>
+              {users.map((u) => <option key={u.id} value={u.id}>{u.email || u.username}</option>)}
+            </select>
+            <button type="submit" className="primary">+ Create Tournament</button>
+          </form>
+
+          <div className="panel table-scroll">
+            <h3>All Tournaments ({tournaments.length})</h3>
+            <table>
+              <thead><tr><th>Name</th><th>Location</th><th>Owner</th><th>Counts</th><th>Actions</th></tr></thead>
+              <tbody>
+                {tournaments.map((t) => editTour?.id === t.id ? (
+                  <tr key={t.id}>
+                    <td colSpan={5}>
+                      <form className="row wrap inline-edit" onSubmit={saveTournament}>
+                        <input value={editTour.name} onChange={(e) => setEditTour({ ...editTour, name: e.target.value })} placeholder="Name" required />
+                        <input value={editTour.location} onChange={(e) => setEditTour({ ...editTour, location: e.target.value })} placeholder="Location" />
+                        <select value={editTour.owner} onChange={(e) => setEditTour({ ...editTour, owner: e.target.value })}>
+                          <option value="">Unassigned</option>
+                          {users.map((u) => <option key={u.id} value={u.id}>{u.email || u.username}</option>)}
+                        </select>
+                        <button type="submit" className="mini primary">Save</button>
+                        <button type="button" className="mini" onClick={() => setEditTour(null)}>Cancel</button>
+                      </form>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={t.id}>
+                    <td><b>{t.name}</b></td>
+                    <td>{t.location || "—"}</td>
+                    <td>{t.owner_email || "Unassigned"}</td>
+                    <td>{t.team_count} teams · {t.match_count} matches</td>
+                    <td>
+                      <div className="item-actions">
+                        <button type="button" className="mini primary" onClick={() => onOpenTournament(t)}>Manage</button>
+                        <button type="button" className="mini" onClick={() => setEditTour({ id: t.id, name: t.name, location: t.location || "", owner: t.owner ?? "" })}>Edit</button>
+                        <button type="button" className="mini danger" onClick={() => deleteTournament(t)}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {section === "teams" && (
+        <>
+          <form className="panel row wrap" onSubmit={createTeam}>
+            <select value={teamForm.tournament} onChange={(e) => setTeamForm({ ...teamForm, tournament: e.target.value })} required>
+              <option value="">Select tournament</option>
+              {tournaments.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <input placeholder="Team name" value={teamForm.name} onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })} required />
+            <input placeholder="City (optional)" value={teamForm.city} onChange={(e) => setTeamForm({ ...teamForm, city: e.target.value })} />
+            <button type="submit" className="primary">+ Create Team</button>
+          </form>
+
+          <div className="panel table-scroll">
+            <h3>All Teams ({teams.length})</h3>
+            <table>
+              <thead><tr><th>Team</th><th>Tournament</th><th>City</th><th>Players</th><th>Actions</th></tr></thead>
+              <tbody>
+                {teams.map((tm) => editTeam?.id === tm.id ? (
+                  <tr key={tm.id}>
+                    <td colSpan={5}>
+                      <form className="row wrap inline-edit" onSubmit={saveTeam}>
+                        <select value={editTeam.tournament} onChange={(e) => setEditTeam({ ...editTeam, tournament: e.target.value })}>
+                          {tournaments.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                        </select>
+                        <input value={editTeam.name} onChange={(e) => setEditTeam({ ...editTeam, name: e.target.value })} placeholder="Team name" required />
+                        <input value={editTeam.city} onChange={(e) => setEditTeam({ ...editTeam, city: e.target.value })} placeholder="City" />
+                        <button type="submit" className="mini primary">Save</button>
+                        <button type="button" className="mini" onClick={() => setEditTeam(null)}>Cancel</button>
+                      </form>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={tm.id}>
+                    <td><b>{tm.name}</b></td>
+                    <td>{tm.tournament_name}</td>
+                    <td>{tm.city || "—"}</td>
+                    <td>{tm.players?.length || 0}/15</td>
+                    <td>
+                      <div className="item-actions">
+                        <button type="button" className="mini" onClick={() => setEditTeam({ id: tm.id, tournament: tm.tournament, name: tm.name, city: tm.city || "" })}>Edit</button>
+                        <button type="button" className="mini danger" onClick={() => deleteTeam(tm)}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {section === "players" && (
+        <>
+          <form className="panel player-form" onSubmit={createPlayer}>
+            <h3>Create Player</h3>
+            <div className="row wrap">
+              <select value={pForm.team} onChange={(e) => setPForm({ ...pForm, team: e.target.value })} required>
+                <option value="">Select team</option>
+                {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name} ({tm.tournament_name})</option>)}
+              </select>
+              <input placeholder="Player name" value={pForm.name} onChange={(e) => setPForm({ ...pForm, name: e.target.value })} required />
+            </div>
+            <div className="row wrap">
+              <input type="email" placeholder="Player email" value={pForm.email} onChange={(e) => setPForm({ ...pForm, email: e.target.value })} required />
+              <input type="tel" inputMode="numeric" pattern="[0-9]{10}" maxLength={10} placeholder="10-digit phone number" value={pForm.phone} onChange={(e) => setPForm({ ...pForm, phone: sanitizePhone(e.target.value) })} required />
+            </div>
+            <div className="player-selects">
+              <select value={pForm.role} onChange={(e) => setPForm({ ...pForm, role: e.target.value })}>
+                <option value="BAT">Batter</option>
+                <option value="BOWL">Bowler</option>
+                <option value="ALL">All-rounder</option>
+                <option value="WK">Wicket-keeper</option>
+              </select>
+              <select value={pForm.leadership} onChange={(e) => setPForm({ ...pForm, leadership: e.target.value })}>
+                <option value="">Player</option>
+                <option value="C">Captain (C)</option>
+                <option value="VC">Vice-Captain (VC)</option>
+              </select>
+              <button type="submit" className="primary">+ Create Player</button>
+            </div>
+          </form>
+
+          <div className="panel table-scroll">
+            <h3>All Players ({players.length})</h3>
+            <table>
+              <thead><tr><th>Player</th><th>Contact</th><th>Team</th><th>Role</th><th>Actions</th></tr></thead>
+              <tbody>
+                {players.map((p) => editPlayer?.email === p.email ? (
+                  <tr key={p.email}>
+                    <td colSpan={5}>
+                      <form className="player-form inline-edit" onSubmit={savePlayer}>
+                        <div className="row wrap">
+                          <select value={editPlayer.team} onChange={(e) => setEditPlayer({ ...editPlayer, team: e.target.value })}>
+                            {teams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name} ({tm.tournament_name})</option>)}
+                          </select>
+                          <input value={editPlayer.name} onChange={(e) => setEditPlayer({ ...editPlayer, name: e.target.value })} placeholder="Name" required />
+                          <input type="tel" inputMode="numeric" pattern="[0-9]{10}" maxLength={10} value={editPlayer.phone} onChange={(e) => setEditPlayer({ ...editPlayer, phone: sanitizePhone(e.target.value) })} placeholder="10-digit phone" required />
+                        </div>
+                        <div className="player-selects">
+                          <select value={editPlayer.role} onChange={(e) => setEditPlayer({ ...editPlayer, role: e.target.value })}>
+                            <option value="BAT">Batter</option>
+                            <option value="BOWL">Bowler</option>
+                            <option value="ALL">All-rounder</option>
+                            <option value="WK">Wicket-keeper</option>
+                          </select>
+                          <select value={editPlayer.leadership} onChange={(e) => setEditPlayer({ ...editPlayer, leadership: e.target.value })}>
+                            <option value="">Player</option>
+                            <option value="C">Captain (C)</option>
+                            <option value="VC">Vice-Captain (VC)</option>
+                          </select>
+                          <button type="submit" className="mini primary">Save</button>
+                          <button type="button" className="mini" onClick={() => setEditPlayer(null)}>Cancel</button>
+                        </div>
+                      </form>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={p.email}>
+                    <td>
+                      <button type="button" className="player-name-btn" onClick={() => onViewPlayer?.(p.email)}>{p.name}</button>
+                      {p.leadership && <>{" "}<span className={`badge ${p.leadership.toLowerCase()}`}>{p.leadership}</span></>}
+                    </td>
+                    <td><div>{p.email}</div><div className="tiny-muted">{p.phone}</div></td>
+                    <td>{teamNameById[p.team] || p.team}</td>
+                    <td>{p.role}</td>
+                    <td>
+                      <div className="item-actions">
+                        <button type="button" className="mini" onClick={() => setEditPlayer({ email: p.email, team: p.team, name: p.name, phone: p.phone, role: p.role, leadership: p.leadership || "" })}>Edit</button>
+                        <button type="button" className="mini danger" onClick={() => deletePlayer(p)}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {section === "matches" && (
+        <>
+          <form className="panel player-form" onSubmit={createMatch}>
+            <h3>Create Match</h3>
+            <div className="row wrap">
+              <select value={mForm.tournament} onChange={(e) => setMForm({ ...mForm, tournament: e.target.value, team_a: "", team_b: "" })} required>
+                <option value="">Select tournament</option>
+                {tournaments.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+              <select value={mForm.team_a} onChange={(e) => setMForm({ ...mForm, team_a: e.target.value })} required>
+                <option value="">Team A</option>
+                {matchTeams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+              </select>
+              <select value={mForm.team_b} onChange={(e) => setMForm({ ...mForm, team_b: e.target.value })} required>
+                <option value="">Team B</option>
+                {matchTeams.map((tm) => <option key={tm.id} value={tm.id}>{tm.name}</option>)}
+              </select>
+            </div>
+            <div className="row wrap">
+              <input type="number" min="1" max="50" value={mForm.overs} onChange={(e) => setMForm({ ...mForm, overs: e.target.value })} title="Overs" />
+              <input placeholder="Venue" value={mForm.venue} onChange={(e) => setMForm({ ...mForm, venue: e.target.value })} />
+              <select value={mForm.status} onChange={(e) => setMForm({ ...mForm, status: e.target.value })}>
+                <option value="UPCOMING">Upcoming</option>
+                <option value="LIVE">Live</option>
+              </select>
+              <button type="submit" className="primary">+ Create Match</button>
+            </div>
+          </form>
+
+          <div className="panel table-scroll">
+            <h3>All Matches ({matches.length})</h3>
+            <table>
+              <thead><tr><th>Match</th><th>Tournament</th><th>Overs</th><th>Status</th><th>Actions</th></tr></thead>
+              <tbody>
+                {matches.map((m) => editMatch?.id === m.id ? (
+                  <tr key={m.id}>
+                    <td colSpan={5}>
+                      <form className="row wrap inline-edit" onSubmit={saveMatch}>
+                        <input type="number" min="1" max="50" value={editMatch.overs} onChange={(e) => setEditMatch({ ...editMatch, overs: e.target.value })} title="Default overs" />
+                        <input type="number" min="1" max="50" value={editMatch.innings_1_overs} onChange={(e) => setEditMatch({ ...editMatch, innings_1_overs: e.target.value })} placeholder="Inn 1 ov" />
+                        <input type="number" min="1" max="50" value={editMatch.innings_2_overs} onChange={(e) => setEditMatch({ ...editMatch, innings_2_overs: e.target.value })} placeholder="Inn 2 ov" />
+                        <input value={editMatch.venue} onChange={(e) => setEditMatch({ ...editMatch, venue: e.target.value })} placeholder="Venue" />
+                        <select value={editMatch.status} onChange={(e) => setEditMatch({ ...editMatch, status: e.target.value })}>
+                          <option value="UPCOMING">Upcoming</option>
+                          <option value="LIVE">Live</option>
+                          <option value="DONE">Completed</option>
+                        </select>
+                        <button type="submit" className="mini primary">Save</button>
+                        <button type="button" className="mini" onClick={() => setEditMatch(null)}>Cancel</button>
+                      </form>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={m.id}>
+                    <td>
+                      <b>{m.team_a_name} vs {m.team_b_name}</b>
+                      {m.venue && <div className="tiny-muted">{m.venue}</div>}
+                    </td>
+                    <td>{m.tournament_name}</td>
+                    <td>{formatMatchOvers(m)}</td>
+                    <td><em className={m.status}>{m.status === "LIVE" ? "Live" : m.status === "UPCOMING" ? "Upcoming" : "Completed"}</em></td>
+                    <td>
+                      <div className="item-actions">
+                        <button type="button" className="mini primary" onClick={() => onOpenMatch?.(m)}>Open</button>
+                        <button type="button" className="mini" onClick={() => setEditMatch({
+                          id: m.id,
+                          overs: m.overs,
+                          innings_1_overs: m.innings_1_overs ?? "",
+                          innings_2_overs: m.innings_2_overs ?? "",
+                          venue: m.venue || "",
+                          status: m.status,
+                        })}>Edit</button>
+                        <button type="button" className="mini danger" onClick={() => deleteMatch(m)}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -903,8 +1624,8 @@ function Teams({ tournament, canManage, onViewPlayer }) {
       setTeamMessage(teamId, "Enter a player email.");
       return;
     }
-    if (!playerPhone) {
-      setTeamMessage(teamId, "Enter a phone number.");
+    if (!isValidPhone(playerPhone)) {
+      setTeamMessage(teamId, "Phone number must be exactly 10 digits (0-9 only).");
       return;
     }
     try {
@@ -933,8 +1654,8 @@ function Teams({ tournament, canManage, onViewPlayer }) {
       setTeamMessage(editPlayer.team, "Player name cannot be empty.");
       return;
     }
-    if (!playerPhone) {
-      setTeamMessage(editPlayer.team, "Phone number cannot be empty.");
+    if (!isValidPhone(playerPhone)) {
+      setTeamMessage(editPlayer.team, "Phone number must be exactly 10 digits (0-9 only).");
       return;
     }
     try {
@@ -1053,8 +1774,11 @@ function Teams({ tournament, canManage, onViewPlayer }) {
                           className="player-input"
                           type="tel"
                           value={editPlayer.phone}
-                          onChange={(e) => setEditPlayer({ ...editPlayer, phone: e.target.value })}
-                          placeholder="Phone number"
+                          inputMode="numeric"
+                          pattern="[0-9]{10}"
+                          maxLength={10}
+                          onChange={(e) => setEditPlayer({ ...editPlayer, phone: sanitizePhone(e.target.value) })}
+                          placeholder="10-digit phone number"
                           required
                         />
                         <div className="player-selects">
@@ -1157,9 +1881,12 @@ function Teams({ tournament, canManage, onViewPlayer }) {
                 <input
                   className="player-input"
                   type="tel"
-                  placeholder="Phone number"
+                  placeholder="10-digit phone number"
+                  inputMode="numeric"
+                  pattern="[0-9]{10}"
+                  maxLength={10}
                   value={v.phone || ""}
-                  onChange={(e) => setPlayerField(t.id, { phone: e.target.value })}
+                  onChange={(e) => setPlayerField(t.id, { phone: sanitizePhone(e.target.value) })}
                   disabled={isFull}
                   required
                 />
@@ -1280,7 +2007,7 @@ function Matches({ tournament, canManage, onRequireAuth, open, onLiveCount }) {
       ) : (
         <div className="panel viewer-bar">
           <span>Viewing tournament scores (read-only).</span>
-          <button type="button" className="mini primary" onClick={onRequireAuth}>Organizer Login</button>
+          <button type="button" className="mini primary" onClick={onRequireAuth}>Login</button>
         </div>
       )}
       {err && <p className="error">{err}</p>}
@@ -1660,7 +2387,7 @@ function Scorer({ id, canManage, onRequireAuth, back, onStatusChange, onViewPlay
               {matchDone ? "Reopen match" : match.status === "UPCOMING" ? "Start match" : "End match"}
             </button>
           ) : (
-            <button type="button" className="mini" onClick={onRequireAuth}>Organizer Login</button>
+            <button type="button" className="mini" onClick={onRequireAuth}>Login</button>
           )}
         </div>
       </div>

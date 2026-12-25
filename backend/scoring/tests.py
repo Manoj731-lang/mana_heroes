@@ -82,6 +82,16 @@ class ScoringRulesTests(TestCase):
         self.assertEqual(dup_phone.status_code, 400)
         self.assertIn("phone", dup_phone.data)
 
+        # Phone must be strictly 10 digits (0-9 only)
+        for bad_phone in ("12345", "12345678901", "98765abcde", "+919876543210", "98765 43210"):
+            bad = self.client.post(
+                "/api/players/",
+                {"team": self.team_a.id, "name": "A5", "email": "a5@example.com", "phone": bad_phone, "role": "BAT"},
+                format="json",
+            )
+            self.assertEqual(bad.status_code, 400, f"Expected 400 for phone={bad_phone!r}")
+            self.assertIn("phone", bad.data)
+
         # Email with '@' and '.' works in detail route
         detail = self.client.get("/api/players/a3@example.com/")
         self.assertEqual(detail.status_code, 200)
@@ -645,6 +655,168 @@ class DashboardAndAuthTests(TestCase):
         with self.settings(DEBUG=False):
             res = org_client.post("/api/teams/", {"tournament": legacy.id, "name": "X"}, format="json")
             self.assertEqual(res.status_code, 403)
+
+    def test_superuser_registers_users_and_manages_all_dashboards(self):
+        su = User.objects.create_superuser(username="admin_su", email="su@example.com", password="supassword1")
+
+        # Non-superuser cannot access /api/superuser/users/
+        org_client = APIClient()
+        org_client.force_authenticate(user=self.owner)
+        self.assertEqual(org_client.get("/api/superuser/users/").status_code, 403)
+        self.assertEqual(
+            org_client.post(
+                "/api/superuser/users/",
+                {"email": "main@example.com", "password": "password1", "role_type": "MAIN_USER"},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+        # Superuser can log in via unified /api/auth/login/ using username
+        login_res = self.anon.post(
+            "/api/auth/login/", {"email": "admin_su", "password": "supassword1"}, format="json"
+        )
+        self.assertEqual(login_res.status_code, 200, login_res.data)
+        self.assertTrue(login_res.data["user"]["is_superuser"])
+
+        su_client = APIClient()
+        su_client.credentials(HTTP_AUTHORIZATION=f"Token {login_res.data['token']}")
+
+        # Superuser registers a Main User
+        main_res = su_client.post(
+            "/api/superuser/users/",
+            {"email": "main@example.com", "password": "mainpassword1", "role_type": "MAIN_USER"},
+            format="json",
+        )
+        self.assertEqual(main_res.status_code, 201, main_res.data)
+        self.assertEqual(main_res.data["user"]["email"], "main@example.com")
+        self.assertIsNone(main_res.data["tournament"])
+
+        # Superuser registers an Organizer + Tournament Dashboard
+        org_res = su_client.post(
+            "/api/superuser/users/",
+            {
+                "email": "su_org@example.com",
+                "password": "orgpassword1",
+                "role_type": "ORGANIZER",
+                "tournament_name": "SU Premier League",
+                "venue": "Main Stadium",
+            },
+            format="json",
+        )
+        self.assertEqual(org_res.status_code, 201, org_res.data)
+        self.assertEqual(org_res.data["tournament"]["name"], "SU Premier League")
+
+        # Superuser can list all users and manage another organizer's tournament
+        users_res = su_client.get("/api/superuser/users/")
+        self.assertEqual(users_res.status_code, 200)
+        emails = {u["email"] for u in users_res.data}
+        self.assertIn("main@example.com", emails)
+        self.assertIn("su_org@example.com", emails)
+
+        # Superuser can add a team inside self.t (owned by self.owner)
+        self.assertEqual(
+            su_client.post("/api/teams/", {"tournament": self.t.id, "name": "Admin XI"}, format="json").status_code,
+            201,
+        )
+
+        # Overview counts endpoint
+        ov = su_client.get("/api/superuser/overview/")
+        self.assertEqual(ov.status_code, 200)
+        self.assertIn("tournaments", ov.data)
+        self.assertIn("users", ov.data)
+        self.assertEqual(org_client.get("/api/superuser/overview/").status_code, 403)
+
+        # Superuser can reassign tournament owner
+        org_user_id = org_res.data["user"]["id"]
+        reassign = su_client.patch(
+            f"/api/tournaments/{self.t.id}/",
+            {"owner": org_user_id, "name": "Public Cup Updated"},
+            format="json",
+        )
+        self.assertEqual(reassign.status_code, 200, reassign.data)
+        self.assertEqual(reassign.data["owner"], org_user_id)
+
+        # Superuser can edit & delete another user, but cannot delete/demote self
+        main_id = main_res.data["user"]["id"]
+        patch_u = su_client.patch(
+            f"/api/superuser/users/{main_id}/",
+            {"is_superuser": True, "is_active": False, "password": "updatedpassword1"},
+            format="json",
+        )
+        self.assertEqual(patch_u.status_code, 200, patch_u.data)
+        self.assertTrue(patch_u.data["is_superuser"])
+        self.assertFalse(patch_u.data["is_active"])
+        self.assertEqual(su_client.delete(f"/api/superuser/users/{su.id}/").status_code, 400)
+        self.assertEqual(
+            su_client.patch(f"/api/superuser/users/{su.id}/", {"is_superuser": False}, format="json").status_code,
+            400,
+        )
+        self.assertEqual(su_client.delete(f"/api/superuser/users/{main_id}/").status_code, 204)
+
+    def test_main_admin_and_superuser_are_distinct_roles(self):
+        su = User.objects.create_superuser(username="su_owner", email="su_owner@example.com", password="supassword1")
+        su_client = APIClient()
+        su_client.force_authenticate(user=su)
+
+        # Superuser creates a Main Admin (is_staff=True, is_superuser=False)
+        ma_res = su_client.post(
+            "/api/superuser/users/",
+            {"email": "mainadmin@example.com", "password": "mapassword1", "role_type": "MAIN_ADMIN"},
+            format="json",
+        )
+        self.assertEqual(ma_res.status_code, 201, ma_res.data)
+        self.assertTrue(ma_res.data["user"]["is_staff"])
+        self.assertFalse(ma_res.data["user"]["is_superuser"])
+        self.assertTrue(ma_res.data["user"]["is_main_admin"])
+        self.assertEqual(ma_res.data["user"]["role"], "MAIN_ADMIN")
+
+        ma_client = APIClient()
+        ma_login = self.anon.post(
+            "/api/auth/login/", {"email": "mainadmin@example.com", "password": "mapassword1"}, format="json"
+        )
+        self.assertEqual(ma_login.status_code, 200)
+        ma_client.credentials(HTTP_AUTHORIZATION=f"Token {ma_login.data['token']}")
+
+        # Main Admin CAN access overview, manage tournaments/teams, and create regular users
+        self.assertEqual(ma_client.get("/api/superuser/overview/").status_code, 200)
+        self.assertEqual(
+            ma_client.post("/api/teams/", {"tournament": self.t.id, "name": "Ops Team"}, format="json").status_code,
+            201,
+        )
+        self.assertEqual(
+            ma_client.post(
+                "/api/superuser/users/",
+                {"email": "regular@example.com", "password": "regpassword1", "role_type": "MAIN_USER"},
+                format="json",
+            ).status_code,
+            201,
+        )
+
+        # Main Admin CANNOT create a Superuser or another Main Admin
+        self.assertEqual(
+            ma_client.post(
+                "/api/superuser/users/",
+                {"email": "evil_su@example.com", "password": "password1", "role_type": "SUPERUSER"},
+                format="json",
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            ma_client.post(
+                "/api/superuser/users/",
+                {"email": "evil_ma@example.com", "password": "password1", "role_type": "MAIN_ADMIN"},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+        # Main Admin CANNOT edit or delete a Superuser
+        self.assertEqual(
+            ma_client.patch(f"/api/superuser/users/{su.id}/", {"password": "hackedpassword"}, format="json").status_code,
+            403,
+        )
+        self.assertEqual(ma_client.delete(f"/api/superuser/users/{su.id}/").status_code, 403)
 
 
 class StrikeRotationTests(TestCase):

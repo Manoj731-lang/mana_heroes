@@ -17,4 +17,7 @@ urlpatterns = [
     path("auth/login/", views.login_organizer),
     path("auth/forgot-password/", views.reset_password),
     path("auth/me/", views.current_user),
+    path("superuser/overview/", views.superuser_overview),
+    path("superuser/users/", views.superuser_users),
+    path("superuser/users/<int:user_id>/", views.superuser_user_detail),
 ]
