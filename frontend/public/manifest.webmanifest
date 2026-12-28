@@ -1,0 +1,19 @@
+{
+  "name": "Mana Heroes — Cricket Scoring",
+  "short_name": "Mana Heroes",
+  "description": "Live cricket scoring, tournament dashboards, player profiles, and leaderboards.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#e8efe1",
+  "theme_color": "#14532d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

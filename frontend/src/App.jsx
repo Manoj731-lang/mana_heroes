@@ -68,11 +68,11 @@ const isMainAdminUser = (user) => Boolean(user && (user.is_superuser || user.is_
 const canManageTournament = (user, tournament) =>
   Boolean(
     user &&
-      tournament &&
-      (isMainAdminUser(user) ||
-        tournament.owner === null ||
-        tournament.owner === undefined ||
-        tournament.owner === user.id)
+    tournament &&
+    (isMainAdminUser(user) ||
+      tournament.owner === null ||
+      tournament.owner === undefined ||
+      tournament.owner === user.id)
   );
 
 export default function App() {
@@ -1858,56 +1858,56 @@ function Teams({ tournament, canManage, onViewPlayer }) {
               </ul>
               {canManage && (
                 <form className="player-form" onSubmit={(e) => addPlayer(e, t.id)}>
-                {isFull && (
-                  <p className="hint-line">Squad full ({MAX_TEAM_PLAYERS}/{MAX_TEAM_PLAYERS} players max). Remove a player to add another.</p>
-                )}
-                <input
-                  className="player-input"
-                  placeholder="Player name"
-                  value={v.name || ""}
-                  onChange={(e) => setPlayerField(t.id, { name: e.target.value })}
-                  disabled={isFull}
-                  required
-                />
-                <input
-                  className="player-input"
-                  type="email"
-                  placeholder="Player email"
-                  value={v.email || ""}
-                  onChange={(e) => setPlayerField(t.id, { email: e.target.value })}
-                  disabled={isFull}
-                  required
-                />
-                <input
-                  className="player-input"
-                  type="tel"
-                  placeholder="10-digit phone number"
-                  inputMode="numeric"
-                  pattern="[0-9]{10}"
-                  maxLength={10}
-                  value={v.phone || ""}
-                  onChange={(e) => setPlayerField(t.id, { phone: sanitizePhone(e.target.value) })}
-                  disabled={isFull}
-                  required
-                />
-                <div className="player-selects">
-                  <select value={v.role || "BAT"} onChange={(e) => setPlayerField(t.id, { role: e.target.value })} disabled={isFull}>
-                    <option value="BAT">Batter</option>
-                    <option value="BOWL">Bowler</option>
-                    <option value="ALL">All-rounder</option>
-                    <option value="WK">Wicket-keeper</option>
-                  </select>
-                  <select value={v.leadership || ""} onChange={(e) => setPlayerField(t.id, { leadership: e.target.value })} disabled={isFull}>
-                    <option value="">Player</option>
-                    <option value="C">Captain (C)</option>
-                    <option value="VC">Vice-Captain (VC)</option>
-                  </select>
-                </div>
-                <div className="player-actions">
-                  <button type="submit" className="primary" disabled={isFull}>Add player</button>
-                  <button type="button" className="danger-outline" onClick={() => removePlayerFromForm(t)}>Remove player</button>
-                </div>
-              </form>
+                  {isFull && (
+                    <p className="hint-line">Squad full ({MAX_TEAM_PLAYERS}/{MAX_TEAM_PLAYERS} players max). Remove a player to add another.</p>
+                  )}
+                  <input
+                    className="player-input"
+                    placeholder="Player name"
+                    value={v.name || ""}
+                    onChange={(e) => setPlayerField(t.id, { name: e.target.value })}
+                    disabled={isFull}
+                    required
+                  />
+                  <input
+                    className="player-input"
+                    type="email"
+                    placeholder="Player email"
+                    value={v.email || ""}
+                    onChange={(e) => setPlayerField(t.id, { email: e.target.value })}
+                    disabled={isFull}
+                    required
+                  />
+                  <input
+                    className="player-input"
+                    type="tel"
+                    placeholder="10-digit phone number"
+                    inputMode="numeric"
+                    pattern="[0-9]{10}"
+                    maxLength={10}
+                    value={v.phone || ""}
+                    onChange={(e) => setPlayerField(t.id, { phone: sanitizePhone(e.target.value) })}
+                    disabled={isFull}
+                    required
+                  />
+                  <div className="player-selects">
+                    <select value={v.role || "BAT"} onChange={(e) => setPlayerField(t.id, { role: e.target.value })} disabled={isFull}>
+                      <option value="BAT">Batter</option>
+                      <option value="BOWL">Bowler</option>
+                      <option value="ALL">All-rounder</option>
+                      <option value="WK">Wicket-keeper</option>
+                    </select>
+                    <select value={v.leadership || ""} onChange={(e) => setPlayerField(t.id, { leadership: e.target.value })} disabled={isFull}>
+                      <option value="">Player</option>
+                      <option value="C">Captain (C)</option>
+                      <option value="VC">Vice-Captain (VC)</option>
+                    </select>
+                  </div>
+                  <div className="player-actions">
+                    <button type="submit" className="primary" disabled={isFull}>Add player</button>
+                    <button type="button" className="danger-outline" onClick={() => removePlayerFromForm(t)}>Remove player</button>
+                  </div>
+                </form>
               )}
             </div>
           );
