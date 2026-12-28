@@ -22,7 +22,7 @@ def serve_frontend(request, asset_path=""):
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/", include("scoring.urls")),
-    re_path(r"^(?P<asset_path>assets/.+)$", serve_frontend),
+    re_path(r"^(?P<asset_path>(assets/.+|manifest\.webmanifest|sw\.js|icon\.svg))$", serve_frontend),
     path("login/", serve_frontend),
     path("login", serve_frontend),
     path("", serve_frontend),
